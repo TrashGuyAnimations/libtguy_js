@@ -1,7 +1,7 @@
 (function () {
     const TGUY_WASM_VER_MAJOR = 0;
     const TGUY_WASM_VER_MINOR = 2;
-    const TGUY_WASM_VER_PATCH = 0;
+    const TGUY_WASM_VER_PATCH = 1;
 
     const textEncoder = new TextEncoder();
     const textDecoder = new TextDecoder();
@@ -30,7 +30,8 @@
         return decodeUtf8(ptr, end - ptr);
     };
 
-    // Emscripten declares exported wasm functions as module-local variables; Closure minifies them.
+    /* Call exports through Emscripten's module-local wasmExports object so Closure
+     * can drop the unused per-function local copies from assignWasmExports. */
 
     const stackAllocCString = (str) => {
         if (str == null || str === 0) return 0;
@@ -91,7 +92,7 @@
                     str_mem += bytes.length + 1;
                 });
 
-                this.tgobj = fromPtr(_tguy_from_cstr_arr_ex(
+                this.tgobj = fromPtr(wasmExports['tguy_from_cstr_arr_ex'](
                     toPtr(arr_mem), toPtr(text.length), spacing,
                     toPtr(stackAllocCString(space)), toPtr(-1),
                     toPtr(stackAllocCString(can)), toPtr(-1),
@@ -103,7 +104,7 @@
                 const bytes = textEncoder.encode(text);
                 const text_mem = stackAlloc(bytes.length + 1);
                 writeCString(text_mem, bytes);
-                this.tgobj = fromPtr(_tguy_from_utf8_ex(
+                this.tgobj = fromPtr(wasmExports['tguy_from_utf8_ex'](
                     toPtr(text_mem), toPtr(bytes.length), spacing,
                     toPtr(stackAllocCString(space)), toPtr(-1),
                     toPtr(stackAllocCString(can)), toPtr(-1),
@@ -122,14 +123,14 @@
                 throw RangeError('Out of memory');
             }
 
-            this.nframes = _tguy_get_frames_count(toPtr(this.tgobj));
+            this.nframes = wasmExports['tguy_get_frames_count'](toPtr(this.tgobj));
             this.frame = 0;
             this.first_element_frames_count = (spacing + 1) * 2;
         }
 
         /** @returns {void} */
         destructor() {
-            _tguy_free(toPtr(this.tgobj));
+            wasmExports['tguy_free'](toPtr(this.tgobj));
         }
 
         /**
@@ -141,7 +142,7 @@
             if (i < 0 || i >= this.nframes) {
                 throw RangeError(`Bad index value ${i}, must be in range [0, ${this.nframes})`);
             }
-            _tguy_set_frame(toPtr(this.tgobj), i);
+            wasmExports['tguy_set_frame'](toPtr(this.tgobj), i);
             this.frame = i;
         }
 
@@ -153,7 +154,7 @@
          * @throws RangeError
          */
         set_pos(sprite_pos, facing_right, element_index) {
-            let frame = _tguy_set_pos(toPtr(this.tgobj), sprite_pos, facing_right, element_index);
+            let frame = wasmExports['tguy_set_pos'](toPtr(this.tgobj), sprite_pos, facing_right, element_index);
             if (frame === -1) {
                 throw RangeError(`Invalid position provided`);
             }
@@ -165,7 +166,9 @@
             const stack = stackSave();
             const mem = stackAlloc(4 * 4);
             const p_frame = mem, p_pos = mem + 4, p_facing_right = mem + 8, p_element_index = mem + 12;
-            _tguy_get_frame_state(toPtr(this.tgobj), toPtr(p_frame), toPtr(p_pos), toPtr(p_facing_right), toPtr(p_element_index));
+            wasmExports['tguy_get_frame_state'](
+                toPtr(this.tgobj), toPtr(p_frame), toPtr(p_pos), toPtr(p_facing_right), toPtr(p_element_index)
+            );
             let ret = {
                 'frame': readU32(p_frame),
                 'sprite_pos': readU32(p_pos),
@@ -188,7 +191,7 @@
 
         /** @return {Array<{str:string,len:number}>} */
         get_arr() {
-            let arrPtr = fromPtr(_tguy_get_arr(toPtr(this.tgobj), toPtr(0))), outArr = [];
+            let arrPtr = fromPtr(wasmExports['tguy_get_arr'](toPtr(this.tgobj), toPtr(0))), outArr = [];
             let strPtr;
             while ((strPtr = readPtr(arrPtr)) !== 0) {
                 const strLen = readPtr(arrPtr + POINTER_SIZE);
@@ -206,7 +209,7 @@
 
         /** @returns {string} */
         toString() {
-            return readCString(fromPtr(_tguy_get_string(toPtr(this.tgobj), toPtr(0))));
+            return readCString(fromPtr(wasmExports['tguy_get_string'](toPtr(this.tgobj), toPtr(0))));
         }
 
         /** @returns {{next: function(): {value: string?, done: boolean}}} */
@@ -240,6 +243,6 @@
     prot['set_pos'] = prot.set_pos;
 
     Module['TGuy'] = TGuy;
-    Module['TGuyVersion'] = Number(_tguy_get_version());
+    Module['TGuyVersion'] = Number(wasmExports['tguy_get_version']());
     Module['TGuyWasmVersion'] = (TGUY_WASM_VER_MAJOR << 16) | (TGUY_WASM_VER_MINOR << 8) | TGUY_WASM_VER_PATCH;
 })();

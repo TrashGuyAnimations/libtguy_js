@@ -8,7 +8,7 @@ env:
   # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
   BUILD_TYPE: Release
   WASM_BUILD_TYPE: MinSizeRel
-  EM_VERSION: '5.0.7'
+  EM_VERSION: '7.0.5'
   EM_CACHE_FOLDER: 'emsdk-cache'
 
 jobs:
