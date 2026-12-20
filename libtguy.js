@@ -1,26 +1,44 @@
 (function () {
     const TGUY_WASM_VER_MAJOR = 0;
-    const TGUY_WASM_VER_MINOR = 1;
-    const TGUY_WASM_VER_PATCH = 1;
-    const
-        TYPE_PTR = Module.TGUY_DO_NOT_UNROLL_STRING = '*',
-        TYPE_I32 = Module.TGUY_DO_NOT_UNROLL_STRING = 'i32',
-        /* prevent closure compiler from inlining string constants by using Module extern */
-        NUMBER = Module.TGUY_DO_NOT_UNROLL_STRING = 'number',
-        STRING = Module.TGUY_DO_NOT_UNROLL_STRING = 'string',
-        ctor_args = [NUMBER, NUMBER, STRING, NUMBER, STRING, NUMBER, STRING, NUMBER, STRING],
-        tguy_from_utf8_ex = cwrap('tguy_from_utf8_ex', NUMBER, [STRING, ...ctor_args]),
-        tguy_from_cstr_arr_ex = cwrap('tguy_from_cstr_arr_ex', NUMBER, [NUMBER, ...ctor_args]),
-        tguy_set_frame = cwrap('tguy_set_frame', NUMBER, [NUMBER, NUMBER]),
-        tguy_get_string = cwrap('tguy_get_string', STRING, [NUMBER, NUMBER]),
-        tguy_free = cwrap('tguy_free', undefined, [NUMBER]),
-        tguy_get_frames_count = cwrap('tguy_get_frames_count', NUMBER, [NUMBER]),
-        tguy_get_arr = cwrap('tguy_get_arr', NUMBER, [NUMBER, NUMBER]),
-        tguy_set_pos = cwrap('tguy_set_pos', NUMBER, [NUMBER, NUMBER, NUMBER, NUMBER]),
-        tguy_get_frame_state = cwrap('tguy_get_frame_state', NUMBER, [NUMBER, NUMBER, NUMBER, NUMBER, NUMBER]),
-        tguy_get_version = cwrap('tguy_get_version', NUMBER, []),
-        getInt = Module.TGUY_DO_NOT_UNROLL_FUNC = (mem) => getValue(mem, TYPE_I32),
-        getPtr = Module.TGUY_DO_NOT_UNROLL_FUNC = (mem) => getValue(mem, TYPE_PTR);
+    const TGUY_WASM_VER_MINOR = 2;
+    const TGUY_WASM_VER_PATCH = 0;
+
+    const textEncoder = new TextEncoder();
+    const textDecoder = new TextDecoder();
+
+    const POINTER_IS_64 = POINTER_SIZE === 8;
+    const toPtr = POINTER_IS_64 ? (value) => BigInt(value) : (value) => value;
+    const fromPtr = POINTER_IS_64 ? (value) => Number(value) : (value) => value;
+    const readPtr = (offset) => POINTER_IS_64
+        ? Number(HEAPU64[offset / 8])
+        : HEAPU32[offset / 4];
+    const writePtr = (offset, value) => {
+        if (POINTER_IS_64) HEAPU64[offset / 8] = BigInt(value);
+        else HEAPU32[offset / 4] = value;
+    };
+    const readU32 = (offset) => HEAPU32[offset / 4];
+
+    const writeCString = (ptr, bytes) => {
+        HEAPU8.set(bytes, ptr);
+        HEAPU8[ptr + bytes.length] = 0;
+    };
+    const decodeUtf8 = (ptr, len) => textDecoder.decode(HEAPU8.subarray(ptr, ptr + len));
+    const readCString = (ptr) => {
+        if (!ptr) return '';
+        let end = ptr;
+        while (HEAPU8[end]) ++end;
+        return decodeUtf8(ptr, end - ptr);
+    };
+
+    // Emscripten declares exported wasm functions as module-local variables; Closure minifies them.
+
+    const stackAllocCString = (str) => {
+        if (str == null || str === 0) return 0;
+        const bytes = textEncoder.encode(str);
+        const ptr = stackAlloc(bytes.length + 1);
+        writeCString(ptr, bytes);
+        return ptr;
+    };
 
     class TGuy {
         /**
@@ -41,10 +59,6 @@
             this.nframes = 0;
             /** @type {number} */
             this.frame = 0;
-            /** @type {function((string|number),number,number,string?,number,string?,number,string?,number,string?,number)}*/
-            let tguy_constructor;
-            /** @type {number} */
-            let len;
             /** @type {?number} */
             let stack = null;
 
@@ -54,6 +68,7 @@
             }
 
             if (Array.isArray(text)) {
+                stack = stackSave();
                 if (!text.every(s => typeof s === 'string')) {
                     throw TypeError('text must only contain strings');
                 }
@@ -63,46 +78,58 @@
                     char *arr[text.length];
                     char str_mem[strings_size_bytes];
                 } */
-                const arr_size_bytes = text.length * POINTER_SIZE;
-                const strings_size_bytes = text.reduce(((acc, val) => acc + lengthBytesUTF8(val) + 1), 0);
+                const encoded = text.map(s => textEncoder.encode(s));
+                const carr_size_bytes = text.length * POINTER_SIZE;
+                const strings_size_bytes = encoded.reduce((acc, val) => acc + val.length + 1, 0);
                 /* allocate array of char * + memory for storing strings including nul terminators */
-                stack = stackSave();
-                let arr_mem = stackAlloc(arr_size_bytes + strings_size_bytes);
-                let str_mem = arr_mem + arr_size_bytes;
-                text.forEach((chrs, i) => {
+                let arr_mem = stackAlloc(carr_size_bytes + strings_size_bytes);
+                let str_mem = arr_mem + carr_size_bytes;
+                encoded.forEach((bytes, i) => {
                     /* point arr to memory of str_mem, where we write current string */
-                    setValue(arr_mem + (i * POINTER_SIZE), str_mem, TYPE_PTR);
-                    /* advance memory by number of bytes written + nul terminator */
-                    str_mem += stringToUTF8(chrs, str_mem, lengthBytesUTF8(chrs) + 1) + 1;
+                    writePtr(arr_mem + (i * POINTER_SIZE), str_mem);
+                    writeCString(str_mem, bytes);
+                    str_mem += bytes.length + 1;
                 });
 
-                tguy_constructor = tguy_from_cstr_arr_ex;
-                len = text.length;
-                text = arr_mem;
+                this.tgobj = fromPtr(_tguy_from_cstr_arr_ex(
+                    toPtr(arr_mem), toPtr(text.length), spacing,
+                    toPtr(stackAllocCString(space)), toPtr(-1),
+                    toPtr(stackAllocCString(can)), toPtr(-1),
+                    toPtr(stackAllocCString(right)), toPtr(-1),
+                    toPtr(stackAllocCString(left)), toPtr(-1)
+                ));
             } else if (typeof text === 'string') {
-                tguy_constructor = tguy_from_utf8_ex;
-                len = lengthBytesUTF8(text);
+                stack = stackSave();
+                const bytes = textEncoder.encode(text);
+                const text_mem = stackAlloc(bytes.length + 1);
+                writeCString(text_mem, bytes);
+                this.tgobj = fromPtr(_tguy_from_utf8_ex(
+                    toPtr(text_mem), toPtr(bytes.length), spacing,
+                    toPtr(stackAllocCString(space)), toPtr(-1),
+                    toPtr(stackAllocCString(can)), toPtr(-1),
+                    toPtr(stackAllocCString(right)), toPtr(-1),
+                    toPtr(stackAllocCString(left)), toPtr(-1)
+                ));
             } else {
                 throw TypeError('text must be a string or array of strings');
             }
 
-            this.tgobj = tguy_constructor(text, len, spacing, space, -1, can, -1, right, -1, left, -1);
             if (stack !== null) {
                 stackRestore(stack);
             }
 
-            if (this.tgobj === null) {
+            if (!this.tgobj) {
                 throw RangeError('Out of memory');
             }
 
-            this.nframes = tguy_get_frames_count(this.tgobj);
+            this.nframes = _tguy_get_frames_count(toPtr(this.tgobj));
             this.frame = 0;
             this.first_element_frames_count = (spacing + 1) * 2;
         }
 
         /** @returns {void} */
         destructor() {
-            tguy_free(this.tgobj);
+            _tguy_free(toPtr(this.tgobj));
         }
 
         /**
@@ -114,7 +141,7 @@
             if (i < 0 || i >= this.nframes) {
                 throw RangeError(`Bad index value ${i}, must be in range [0, ${this.nframes})`);
             }
-            tguy_set_frame(this.tgobj, i);
+            _tguy_set_frame(toPtr(this.tgobj), i);
             this.frame = i;
         }
 
@@ -126,7 +153,7 @@
          * @throws RangeError
          */
         set_pos(sprite_pos, facing_right, element_index) {
-            let frame = tguy_set_pos(this.tgobj, sprite_pos, facing_right, element_index);
+            let frame = _tguy_set_pos(toPtr(this.tgobj), sprite_pos, facing_right, element_index);
             if (frame === -1) {
                 throw RangeError(`Invalid position provided`);
             }
@@ -138,12 +165,12 @@
             const stack = stackSave();
             const mem = stackAlloc(4 * 4);
             const p_frame = mem, p_pos = mem + 4, p_facing_right = mem + 8, p_element_index = mem + 12;
-            tguy_get_frame_state(this.tgobj, p_frame, p_pos, p_facing_right, p_element_index);
+            _tguy_get_frame_state(toPtr(this.tgobj), toPtr(p_frame), toPtr(p_pos), toPtr(p_facing_right), toPtr(p_element_index));
             let ret = {
-                'frame': getInt(p_frame),
-                'sprite_pos': getInt(p_pos),
-                'facing_right': getInt(p_facing_right),
-                'element_index': getInt(p_element_index)
+                'frame': readU32(p_frame),
+                'sprite_pos': readU32(p_pos),
+                'facing_right': readU32(p_facing_right),
+                'element_index': readU32(p_element_index)
             };
             stackRestore(stack);
             return ret;
@@ -161,13 +188,11 @@
 
         /** @return {Array<{str:string,len:number}>} */
         get_arr() {
-            let arrPtr = tguy_get_arr(this.tgobj), outArr = [];
-
-            while (1) {
-                const strPtr = getPtr(arrPtr);
-                if (strPtr === 0) break;
-                const strLen = getPtr(arrPtr + POINTER_SIZE);
-                outArr.push({'str': UTF8ToString(strPtr, strLen, true), 'len': strLen});
+            let arrPtr = fromPtr(_tguy_get_arr(toPtr(this.tgobj), toPtr(0))), outArr = [];
+            let strPtr;
+            while ((strPtr = readPtr(arrPtr)) !== 0) {
+                const strLen = readPtr(arrPtr + POINTER_SIZE);
+                outArr.push({'str': decodeUtf8(strPtr, strLen), 'len': strLen});
                 arrPtr += (POINTER_SIZE * 2);
             }
 
@@ -181,7 +206,7 @@
 
         /** @returns {string} */
         toString() {
-            return tguy_get_string(this.tgobj, null);
+            return readCString(fromPtr(_tguy_get_string(toPtr(this.tgobj), toPtr(0))));
         }
 
         /** @returns {{next: function(): {value: string?, done: boolean}}} */
@@ -215,6 +240,6 @@
     prot['set_pos'] = prot.set_pos;
 
     Module['TGuy'] = TGuy;
-    Module['TGuyVersion'] = tguy_get_version();
-    Module['TGuyWasmVersion'] = 1000000 * TGUY_WASM_VER_MAJOR + 1000 * TGUY_WASM_VER_MINOR + TGUY_WASM_VER_PATCH;
+    Module['TGuyVersion'] = Number(_tguy_get_version());
+    Module['TGuyWasmVersion'] = (TGUY_WASM_VER_MAJOR << 16) | (TGUY_WASM_VER_MINOR << 8) | TGUY_WASM_VER_PATCH;
 })();
